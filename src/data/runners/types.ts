@@ -152,6 +152,8 @@ export type LiveLease = {
   leaseTimeoutMs: number | null; startedAt: number | null;
   /** The call's own time limit (`timeout_ms`, the bundle's cap). */
   timeoutMs: number;
+  /** Whether the call is a workspace session call (workspace_id set or referenced by workspaces.remote_call_id). */
+  workspace: boolean;
 };
 export type HelperInfo = {
   tokenId: number; label: string | null; readiness: Readiness | null; until: string | null; reason: string | null; fresh: boolean; lastSeen: string | null;
@@ -161,6 +163,8 @@ export type HelperInfo = {
   busy: number | null; lastError: { text: string; at: string } | null;
   /** The runner's Max calls at once. */
   maxCalls: number;
+  /** A Task Runner (taskRunnerOf); false: a CLI login. */
+  taskRunner: boolean;
 };
 
 export type ClaimCaller = { tokenId: number; login: string; role: Role; claimId?: string };

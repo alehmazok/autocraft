@@ -2,7 +2,7 @@
 // derives the next step from the facts; the reducer applies one event at a time. Types only, plus the constant tables
 // the design fixes. Every track codes against these shapes; a change goes through core-v2/contract-requests.md.
 import type { Command, ReadRecord } from "../commands/contract.ts";
-import { INFRA_BACKOFF_MS, INFRA_FAILURES_MAX, type Break, type DescriptionEdit, type FindingClass, type HealthLayer, type InfraLayer, type Investigation, type Placement, type Plan, type PlanSize, type ReviewScope, type Severity, type Task, type TaskKind, type TaskSpec, type TaskTrigger } from "../task/contract.ts";
+import { INFRA_BACKOFF_MS, INFRA_FAILURES_MAX, type Break, type DescriptionEdit, type FindingClass, type HealthLayer, type InfraLayer, type Investigation, type Placement, type Plan, type PlanSize, type ReviewScope, type Severity, type StopClass, type Task, type TaskKind, type TaskSpec, type TaskTrigger } from "../task/contract.ts";
 import type { Effect } from "../effects/contract.ts";
 import type { CarChange as BatchChange, CarPlace, MergeCall, MergeEvent as TrainEvent } from "../merge/train/events.ts";
 import type { QueueWait } from "../merge/train/types.ts";
@@ -117,6 +117,14 @@ export type Part = {
   blocking: boolean;
   /** Why it blocks, as the review classed it. */
   class?: FindingClass;
+  /**
+   * Why it stops the merge for a person's decision, as the review said (Finding.stop): on an item the automatic merge rule approved
+   * it is listed, never planned, and next() asks a person (Cause rule `auto-stop`); on one a person approved only a `regression`
+   * stops it, and next() asks before the merge (Cause rule `regression`) while the part is neither fixed, dropped nor accepted.
+   */
+  stop?: StopClass;
+  /** A person merged it as is in answer to the question its stop asked: it no longer stops the merge, and is filed at the merge. */
+  accepted?: { login: string; at: string };
   /** Where the finding points (the review's file and line claim). */
   file?: string;
   line?: number;
@@ -180,7 +188,7 @@ export type WaitRefs = {
   author: `login:${string}`;
   item: ItemId | `batch:${number}`;
   access: `login:${string}`;
-  paused: `switch:${string}` | `breaker:${string}` | "surge" | `limit:${string}` | `dry-run:${string}` | `source-size:${string}` | `clone:${string}` | `packages:${string}`;
+  paused: `switch:${string}` | `breaker:${string}` | `limit:${string}` | `dry-run:${string}` | `source-size:${string}` | `clone:${string}` | `packages:${string}`;
   backoff: `task:${number}` | `item:${ItemId}`;
   infra: HealthLayer;
 };
@@ -278,10 +286,10 @@ export type AuthorWait = WaitBase<"author", { what: "push" | "reply" | "ready"; 
 /** `hidden`: the item is in a repo the waiting item's viewers may not see; it is shown without its name. */
 export type ItemWait = WaitBase<"item", { item?: ItemKey; batch?: number; why: "implementation-pr" | "blocker" | "upstream-pr" | "update-line"; hidden?: true }>;
 export type AccessWait = WaitBase<"access", { login: string; write: "merge" | "close" | "comment" }>;
-/** `until` only for a limit, and always there (design I7): a switch, breaker or surge pause carries no time. */
+/** `until` only for a limit, and always there (design I7): a switch or breaker pause carries no time. */
 export type PausedWait =
   | (WaitBase<"paused", { by: "limit"; step?: string }> & { ref: `limit:${string}`; until: string })
-  | (WaitBase<"paused", { by: "switch" | "breaker" | "surge"; step?: string }> & { ref: Exclude<WaitRefs["paused"], `limit:${string}` | `dry-run:${string}` | `source-size:${string}` | `clone:${string}` | `packages:${string}`>; until?: never })
+  | (WaitBase<"paused", { by: "switch" | "breaker"; step?: string }> & { ref: Exclude<WaitRefs["paused"], `limit:${string}` | `dry-run:${string}` | `source-size:${string}` | `clone:${string}` | `packages:${string}`>; until?: never })
   /** A queued merge in a repo whose merge queue runs dry: the item stays queued and the pass records what it would do (MergeEvent `dry-run`). */
   | (WaitBase<"paused", { by: "dry-run"; step: "merge" }> & { ref: `dry-run:${string}`; until?: never })
   /**
@@ -536,13 +544,17 @@ export type Cause =
   /**
    * `taskId` null: carried over at the cut-over, a later head of a rule-approved PR has sensitive content (2.7), or `rule`
    * names a decision about the PR's dependency links. `rule` `uncovered`: the newest review (`taskId`) of a rule-approved head
-   * did not read every changed file (ReviewFacts.uncovered); a later review ends it. `dropped-work`: work a person asked for did
+   * did not read every changed file (ReviewFacts.uncovered); a later review ends it. `change-type`: a review (`taskId`) of a
+   * rule-approved PR found a public API, a default change or a feature, or left the type unstated (ReviewFacts.changeType). `dropped-work`: work a person asked for did
    * not run on the approved item (ItemRow.droppedWork); a person's merge, new work or answer ends it. `review-objection`: a review
    * takeover (src/task/takeover.ts) read the standing review as an objection to the scope or design, which AutoCraft does not settle;
    * `takeover-unproven`: the takeover's proof left a requested change unproven, so nothing was dismissed. Both name the reviews'
-   * node ids in `detail` (comma-separated) and end once none of them holds the PR any more.
+   * node ids in `detail` (comma-separated) and end once none of them holds the PR any more. `auto-stop`: a review (`taskId`) of a
+   * rule-approved PR found a part that stops the rule's merge (Part.stop); a person's answer, which takes over the approval, ends it.
+   * `regression`: a review (`taskId`) of a PR a person approved found a regression (Part.stop) that is neither fixed, dropped nor
+   * accepted; a person's answer that merges as is accepts those parts (Part.accepted), which ends it.
    */
-  | { kind: "decision"; head: string | null; taskId: number | null; rule?: LinkRule | "uncovered" | "dropped-work" | TakeoverRule; detail?: string }
+  | { kind: "decision"; head: string | null; taskId: number | null; rule?: LinkRule | "uncovered" | "change-type" | "auto-stop" | "regression" | "dropped-work" | TakeoverRule; detail?: string }
   | { kind: "author-work"; head: string; from: string; taskId: number }
   /**
    * `onMain`: of an ejected PR's CI fix on the moved default branch (TaskTrigger.onMain), whose tries count under `ci-fix:main`.
@@ -745,8 +757,8 @@ export type ItemRow = {
   /** Set exactly while next() returns `merge`: the merge queue is these rows (`queueOf`, src/merge/adapter.ts). */
   mergeQueued: MergeQueued | null;
   /**
-   * Set while next() holds the PR out of the merge queue only for a merge pause (a switch, the surge, the merge breaker, the daily
-   * merge limit) or for its pins not read yet, at the head it was queued at (`head`, with `at` when it was queued there): the merge
+   * Set while next() holds the PR out of the merge queue only for a merge pause (a switch, the merge breaker, the daily merge
+   * limit) or for its pins not read yet, at the head it was queued at (`head`, with `at` when it was queued there): the merge
    * pass keeps the PR in its car (src/merge/train/pass.ts leftQueue), whose landing the guard still refuses until it is queued again.
    * Any other result clears it. Absent or null: none.
    */
@@ -791,9 +803,22 @@ export type ItemRow = {
    * Absent or null: no such request.
    */
   reviewAskedAt?: string | null;
+  /**
+   * The answers people gave in their own words on the item (`answer <words>`, never a chosen option's text), oldest first, at most
+   * ANSWERS_KEPT. Each later work task of the item carries them (TaskTrigger.answers), so the session and the gate read them as
+   * they read the task's own instruction. A push by anyone but AutoCraft (a head-moved event not `own`) or a reopen clears them.
+   * Absent or null: none.
+   */
+  answers?: KeptAnswer[] | null;
   version: number;
   updatedAt: string;
 };
+
+/** A person's answer in their own words (ItemRow.answers): who gave it, when, to which question, and the words as they wrote them. */
+export type KeptAnswer = { login: string; at: string; questionId: number | null; words: string };
+
+/** How many of a person's answers an item keeps for its later tasks (ItemRow.answers): the newest. */
+export const ANSWERS_KEPT = 10;
 
 // ---- facts (2.7, 2.8) -----------------------------------------------------------------------------------------------------
 
@@ -937,7 +962,7 @@ export type PodFacts = {
 /** A switch, breaker or limit that covers a step of this item, as the paused wait it gives; `until` only for a limit (I7). */
 export type Pause =
   | { ref: `limit:${string}`; by: "limit"; step?: string; until: string }
-  | { ref: Exclude<WaitRefs["paused"], `limit:${string}` | `dry-run:${string}` | `source-size:${string}` | `clone:${string}` | `packages:${string}`>; by: "switch" | "breaker" | "surge"; step?: string; until?: never };
+  | { ref: Exclude<WaitRefs["paused"], `limit:${string}` | `dry-run:${string}` | `source-size:${string}` | `clone:${string}` | `packages:${string}`>; by: "switch" | "breaker"; step?: string; until?: never };
 
 /**
  * CI at a head. `unread`: the checks reader has no reading at the head (no pr_checks row, or one for an older head), so whether
@@ -1107,6 +1132,12 @@ export type ReviewFacts = {
   pushedSince?: true;
   /** The changed files that review says it did not read (TaskResult.uncovered); absent when it read them all. */
   uncovered?: { taskId: number; files: string[] };
+  /**
+   * The change's type for the automatic merge rule (TaskResult.change), from the reviews since the item was started: `flagged` when
+   * one of them found a public API, a default change or a feature, or left the type unstated (`what` names which); `missing` when
+   * none that covers the head states it (a review from before the check); absent when a covering review states it and none flags it.
+   */
+  changeType?: { state: "flagged"; taskId: number; what: string[] } | { state: "missing" };
   /** The accepted head is our push the mirror has not seen yet: reached from the mirror's head by our own pushes alone (next() waits github "mirror"). */
   aheadOfMirror?: boolean;
   /**
@@ -1254,7 +1285,7 @@ export function changedSinceApproval(row: Pick<ItemRow, "approved">, tasks: read
 /** The person who approved the item, else the person who started it; null when only the automatic merge rule did, or nobody. */
 
 /**
- * Work the automatic rule took up and no person started or approved: the only work a switch or the surge breaker pauses
+ * Work the automatic rule took up and no person started or approved: the only work a switch pauses
  * (owner, 11-28). A person's start, approval or `take` (which moves the rule's approval to the taker) makes it theirs.
  */
 export const automatic = (row: Pick<ItemRow, "approved" | "started">): boolean => {

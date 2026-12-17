@@ -41,6 +41,8 @@ export function pushesOf(kind: TaskKind, scope: TaskScope | null): boolean {
 
 /** The kinds that run without a model: the harness does the work (a clean merge of the default branch). */
 export const HARNESS_KINDS: readonly TaskKind[] = ["update"];
+/** A task the harness runs without a model or a Task Runner: a harness kind, or an autorepin (src/task/kinds/repin-run.ts). */
+export const harnessTask = (t: { kind: TaskKind; trigger: { preset?: string } }): boolean => HARNESS_KINDS.includes(t.kind) || (t.kind === "do" && t.trigger.preset === "autorepin");
 
 /**
  * What a task's stage holds while it runs (the resource-aware scheduler): a workspace pod, Task Runner inference, a build pod,
@@ -136,6 +138,12 @@ export type TaskTrigger = {
    * them as the person's.
    */
   chose?: string;
+  /**
+   * The answers people gave in their own words on the item before this task was made and since the last push by anyone but
+   * AutoCraft (ItemRow.answers), without the one the instruction already holds. The session sees them beside the instruction,
+   * and the gate reads them as a person's words (src/task/gate.ts mechanical).
+   */
+  answers?: { login: string; words: string }[];
   /** `ci-fix` in a repo with no CI: the build task of AutoCraft's build and test whose log is the failure (CiFacts.build). */
   buildTask?: number;
   /** `ci-fix` on the repo's red-main PR: the failure is its task, so it never ends "not the PR's". */
@@ -236,6 +244,15 @@ export const FINDING_CLASSES = ["regression", "security", "data-loss", "off-purp
 export type FindingClass = (typeof FINDING_CLASSES)[number];
 
 /**
+ * What stops the automatic merge rule's merge for a person's decision, whatever the finding's class: existing behaviour breaks or
+ * gets worse (`regression`), a public API change the title and body do not declare (`breaking-api`), a title or body that
+ * materially mismatch the code as it will merge (`pr-text`), or a possible regression the review could not settle (`unsure`). On
+ * a PR a person approved only a `regression` stops the merge for a person's decision (Part.stop).
+ */
+export const STOP_CLASSES = ["regression", "breaking-api", "pr-text", "unsure"] as const;
+export type StopClass = (typeof STOP_CLASSES)[number];
+
+/**
  * Where a finding says code belongs: in `upstream`, a tracked repo the item's repo depends on, as the repo's guidance says. Its
  * follow-up issue is filed in that repo (`issueIn` "upstream") or in the item's own (`here`), as the guidance says.
  */
@@ -250,9 +267,9 @@ export type Placement = { upstream: string; issueIn: "upstream" | "here" };
 /**
  * `n`: the number the review's commands name it by, from the first new number its prompt gave and its place in the review's list.
  * `inPr`: a pre-merge review's finding in a file the PR's diff changes (src/task/kinds/review.ts reviewEnd). `part`: a fix-check's
- * finding that names a part the fix targeted and did not actually make.
+ * finding that names a part the fix targeted and did not actually make. `stop`: why it stops the merge for a person's decision (StopClass).
  */
-export type Finding = { title: string; detail: string; blocking: boolean; class?: FindingClass; why?: string; file?: string; line?: number; n?: number; placement?: Placement; inPr?: true; part?: number; severity?: Severity };
+export type Finding = { title: string; detail: string; blocking: boolean; class?: FindingClass; why?: string; file?: string; line?: number; n?: number; placement?: Placement; inPr?: true; part?: number; severity?: Severity; stop?: StopClass };
 /**
  * Work a task found beside its own, filed as a follow-up issue after the merge: `file` and `line` say where (the issue's
  * Location), `severity` how much it matters (a low one is noted on the item, not filed).
@@ -345,6 +362,12 @@ export type Investigation = {
   reason?: string;
 };
 
+/**
+ * A review's reading of a pull request's type from its code: it adds public items or an opt-in API, it changes a default
+ * behaviour, it adds a feature; `why` one sentence. `unstated`: the report left it out or did not read as booleans.
+ */
+export type ChangeType = { publicApi: boolean; defaultChange: boolean; feature: boolean; why: string } | { unstated: true };
+
 /** A consumer that a change breaks and how many uses of the broken items it has (TaskResult.breaks). */
 export type Break = { consumer: string; uses: number };
 
@@ -362,6 +385,11 @@ export type TaskResult = {
    * take the head until a later review reads every file; on a PR a person approved they are filed as a follow-up at the merge.
    */
   uncovered?: string[];
+  /**
+   * Reviews of a pull request: what the code does by type, whatever its label says (ChangeType). The automatic merge rule merges
+   * only a head whose reviews state it and find none of the three.
+   */
+  change?: ChangeType;
   /** `needs-decision`: the one question with its options. */
   question?: {
     kind: "decision" | "author-work"; text: string; recommendation: Command[]; options: { label: string; commands: Command[] }[];
@@ -374,6 +402,11 @@ export type TaskResult = {
   accepted?: boolean;
   /** `pushed`: the parts the push fixed. */
   fixedParts?: number[];
+  /**
+   * `fix`, `do` a person asked for with instructions: the parts of the item those instructions leave out of the pull request, as
+   * the session read them (SessionReport.dropped). The reducer drops each one the instructions name by number (personDrops).
+   */
+  droppedParts?: number[];
   /** `pushed`: the session's report was lost after its push landed, so the push fixed no part for certain and its parts run again. */
   reportLost?: true;
   /** `implement`: the PR it opened. */
@@ -1035,4 +1068,4 @@ export type ReviewSteer = { from: string; to: string; at: number; calls: { id: n
 /** A car triage session's verdict (TaskResult.carTriage). */
 export type CarTriage = { verdict: "fix" | "flake" | "culprits" | "unclear"; culprits: number[]; why: string; ran: string | null };
 
-export type SessionReport = { outcome: Outcome; summary: string; reply?: string; findings?: Finding[]; followUps?: FollowUp[]; question?: TaskResult["question"]; recommendation?: TaskResult["recommendation"]; accepted?: boolean; notThePrs?: boolean; cannot?: CannotBlock; car?: unknown; description?: unknown };
+export type SessionReport = { outcome: Outcome; summary: string; reply?: string; findings?: Finding[]; followUps?: FollowUp[]; question?: TaskResult["question"]; recommendation?: TaskResult["recommendation"]; accepted?: boolean; notThePrs?: boolean; cannot?: CannotBlock; car?: unknown; description?: unknown; dropped?: unknown };
